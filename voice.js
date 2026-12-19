@@ -16,6 +16,8 @@ function readNumber(w, i) {
     const t = w[j];
     if (t in UNITS) {
       const v = UNITS[t];
+      // "eight hundred five five five" is digits being read out, not 805
+      if (last === 'scale' && v < 10 && UNITS[w[j + 1]] < 10) break;
       if (seen && !(last === 'scale' || (last === 'tens' && v > 0 && v < 10))) break;
       cur += v; last = 'unit';
     } else if (t in TENS) {
@@ -43,7 +45,9 @@ function spokenToTyped(text) {
   for (let i = 0; i < w.length;) {
     // "oh" is only a zero next to other numbers
     const lonelyOh = w[i] === 'oh' && !(w[i + 1] in UNITS);
-    let n = lonelyOh ? null : readNumber(w, i);
+    // "one second" and "a second" are about time, not numbers
+    const pause = (w[i] === 'one' && w[i + 1] === 'second') || (w[i] === 'second' && (w[i - 1] === 'a' || w[i - 1] === 'one'));
+    let n = lonelyOh || pause ? null : readNumber(w, i);
     if (!n) { out.push(w[i++]); continue; }
     if (out[out.length - 1] === 'a' && /^(hundred|thousand)$/.test(w[i])) out.pop();
     // Numbers said back to back are one number: "three fifty", "twenty twenty six", a phone number
@@ -53,6 +57,10 @@ function spokenToTyped(text) {
       const m = readNumber(w, j); if (!m || m.ordinal) break;
       str += String(m.value); j = m.next;
     }
+    // "march twenty twenty six" is a year
+    if (afterMonth && (n.value === 19 || n.value === 20)) {
+      const m = readNumber(w, j); if (m && !m.ordinal && m.value >= 10 && m.value < 100) { str += String(m.value); j = m.next; }
+    }
     if (w[j] === 'point' && w[j + 1] in UNITS) { str += '.'; j++; while (w[j] in UNITS && UNITS[w[j]] < 10) str += UNITS[w[j++]]; }
     else if (w[j] === 'and' && w[j + 1] === 'a' && w[j + 2] === 'half') { str += '.5'; j += 3; }
     out.push(ordinal ? suffix(+str) : str);
@@ -60,8 +68,10 @@ function spokenToTyped(text) {
   }
   return out.join(' ')
     .replace(/^(?:like|lock|lag|logged) (?=\d)/, 'log ')          // "log" is often misheard at the start
-    .replace(/\b(\d+) dollars? and (\d{1,2}) cents?\b/g, (m, d, c) => `${d}.${c.padStart(2, '0')} dollars`)
-    .replace(/\b([a-z0-9]+(?: dot [a-z0-9]+)*) at ([a-z0-9]+) dot (com|net|org|edu)\b/g, (m, user, host, end) => `${user.replace(/ dot /g, '.')}@${host}.${end}`);
+    .replace(/\b(\d+) dollars? (?:and )?(\d{1,2}) cents?\b/g, (m, d, c) => `${d}.${c.padStart(2, '0')} dollars`)
+    .replace(/\b(\d{1,2})([0-5]\d) ([ap]) m\b/g, '$1:$2 $3m').replace(/\b(\d{1,2}) ([ap]) m\b/g, '$1 $2m')
+    .replace(/\b([a-z0-9]+(?: dot [a-z0-9]+)*) at ([a-z0-9]+) dot (com|net|org|edu)\b/g, (m, user, host, end) =>
+      /^(look|looking|see|go|went|it|is|was|check|found|order|ordered|bought|shop|shopping|got)$/.test(user) ? m : `${user.replace(/ dot /g, '.')}@${host}.${end}`);
 }
 
 // ═══════════════════════════ listening ═══════════════════════════
@@ -108,8 +118,9 @@ async function start() {
     status('Listening… let go when you\'re done (Esc to cancel)');
   } catch (e) {
     console.error('voice:', e);
-    if (session === s) { session = null; box().style.fontStyle = ''; }
     release(s);
+    if (session !== s) return;                       // already let go: don't show a stale error
+    session = null; box().style.fontStyle = '';
     status(e.name === 'NotAllowedError' || e.name === 'NotFoundError' ? 'No microphone available. Check the microphone and its privacy setting.' : 'Voice could not start: ' + (e.message || e));
     setTimeout(() => status(), 5000);
   }
@@ -121,6 +132,8 @@ function release(s) {
 async function stop(send) {
   const s = session; if (!s) return;
   if (!s.rec) { session = null; box().style.fontStyle = ''; status(); return; }
+  if (s.stopping) return;                            // already finishing: a blur must not discard it
+  s.stopping = true;
   s.node.disconnect(); s.stream.getTracks().forEach(t => t.stop());
   if (send) await new Promise(res => { s.onFinal = res; s.rec.retrieveFinalResult(); setTimeout(res, 2000); });
   if (session !== s) return;

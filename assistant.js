@@ -25,19 +25,32 @@ const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const MON_RE = '(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\\.?';
 const monthIdx = w => MONTHS.findIndex(m => m.startsWith(w.slice(0, 3)));
+const UNIT_AFTER = 'hours?\\b|hrs?\\b|miles?\\b|mi\\b|%|percent\\b|dollars?\\b|bucks\\b';
 
 // Every way of naming one day. Without a year we assume the past, unless `future` (due dates).
 const ONE_DAY = [
-  [/\b(\d{4})-(\d{2})-(\d{2})\b/, m => new Date(+m[1], +m[2] - 1, +m[3], 12)],
-  [new RegExp(`\\b${MON_RE}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s+(\\d{4})\\b)?`), (m, fut) => guessYear(monthIdx(m[1]), +m[2], m[3], fut)],
+  [/\b(\d{4})-(\d{2})-(\d{2})\b/, m => guessYear(+m[2] - 1, +m[3], m[1])],
+  // "jan 8 hours" is eight hours in January, not January 8th
+  [new RegExp(`\\b${MON_RE}\\s+(\\d{1,2})(?:(?:st|nd|rd|th)\\b|\\b(?!\\s*(?:${UNIT_AFTER})))(?:,?\\s+(\\d{4})\\b)?`), (m, fut) => guessYear(monthIdx(m[1]), +m[2], m[3], fut)],
+  [new RegExp(`(?<![$\\d.,])\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(january|february|march|april|june|july|august|september|october|november|december)\\b(?:,?\\s+(\\d{4})\\b)?`), (m, fut) => guessYear(monthIdx(m[2]), +m[1], m[3], fut)],
   [new RegExp(`\\b(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)${MON_RE}(?:,?\\s+(\\d{4})\\b)?`), (m, fut) => guessYear(monthIdx(m[2]), +m[1], m[3], fut)],
   [/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/, (m, fut) => guessYear(+m[1] - 1, +m[2], m[3] ? (m[3].length === 2 ? '20' + m[3] : m[3]) : null, fut)],
+  [/\b(\d{1,2})-(\d{1,2})-(\d{4}|\d{2})\b/, (m, fut) => guessYear(+m[1] - 1, +m[2], m[3].length === 2 ? '20' + m[3] : m[3], fut)],
+  [/\b(\d{1,3}|a)\s+(day|week)s?\s+ago\b/, m => addDays(today(), -(m[1] === 'a' ? 1 : +m[1]) * (m[2] === 'week' ? 7 : 1))],
+  [/\blast night\b/, () => addDays(today(), -1)],
+  [/\bon the (\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:contact|floor|street|st\b|ave))/, (m, fut) => {
+    const t = today(), day = +m[1];
+    let mon = t.getMonth();
+    if (fut && day < t.getDate()) mon++; else if (!fut && day > t.getDate()) mon--;
+    const d = new Date(t.getFullYear(), mon, day, 12);
+    return d.getDate() === day ? d : null;
+  }],
   [/\bday before yesterday\b/, () => addDays(today(), -2)],
   [/\btoday\b|\btonight\b|\bthis (?:morning|afternoon)\b/, () => today()],
   [/\byesterday\b/, () => addDays(today(), -1)],
   [/\btomorrow\b/, () => addDays(today(), 1)],
-  [/\b(?:(last|next|this|on)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/, (m, fut) => {
-    const t = today(), want = DAYS.indexOf(m[2]);
+  [/\b(?:(last|next|this|on)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|tues|thurs|(?<=\b(?:last|next|this|on)\s+)(?:sun|mon|tue|wed|thu|thur|fri|sat))\b/, (m, fut) => {
+    const t = today(), want = DAYS.findIndex(d => d.startsWith(m[2].slice(0, 3)));
     let diff = want - t.getDay();
     if (m[1] === 'next' || (fut && m[1] !== 'last')) { if (diff <= 0) diff += 7; }
     else { if (diff > 0) diff -= 7; if (diff === 0 && m[1] === 'last') diff = -7; }
@@ -70,8 +83,24 @@ function extractDates(text, future) {
   const D = (a, b) => ({ from: iso(a), to: iso(b) });
   const monday = addDays(t, -((t.getDay() + 6) % 7));
   const cut = m => text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length);
+  const monthsBack = n => new Date(y, mo - n, Math.min(t.getDate(), new Date(y, mo - n + 1, 0).getDate()), 12);
+  const quarter = back => { const q = Math.floor(mo / 3) * 3 - back * 3; return D(new Date(y, q, 1, 12), back ? new Date(y, q + 3, 0, 12) : t); };
   const PERIODS = [
-    [/\b(?:past|last|previous)\s+(\d{1,3})\s+(day|week|month)s?\b/, m => { const n = +m[1]; return D(m[2] === 'month' ? new Date(y, mo - n, t.getDate(), 12) : addDays(t, -(m[2] === 'week' ? n * 7 : n) + 1), t); }],
+    // "march 1-15", "march 1 to 15"
+    [new RegExp(`\\b${MON_RE}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s*(?:-|–|to\\b|through\\b|thru\\b)\\s*(\\d{1,2})(?:st|nd|rd|th)?\\b(?!\\s*(?:${UNIT_AFTER}|[/-]))(?:,?\\s+(\\d{4})\\b)?`), m => {
+      const a = guessYear(monthIdx(m[1]), +m[2], m[4]), b = a && guessYear(monthIdx(m[1]), +m[3], String(a.getFullYear()));
+      return a && b && a <= b ? D(a, b) : null;
+    }],
+    [new RegExp(`\\b(?:(?:in|for|during|of)\\s+)?${MON_RE}\\s+(20\\d\\d)\\b`), m => D(new Date(+m[2], monthIdx(m[1]), 1, 12), new Date(+m[2], monthIdx(m[1]) + 1, 0, 12))],
+    [/\b(?:in|during)\s+(20\d\d)\b(?!\s*(?:dollars?|miles?))/, m => D(new Date(+m[1], 0, 1, 12), new Date(+m[1], 11, 31, 12))],
+    [/\bsince last week\b/, () => D(addDays(monday, -7), t)],
+    [/\bsince last month\b/, () => D(new Date(y, mo - 1, 1, 12), t)],
+    [/\bsince last year\b/, () => D(new Date(y - 1, 0, 1, 12), t)],
+    [/\bnext week\b/, () => D(addDays(monday, 7), addDays(monday, 13))],
+    [/\bnext month\b/, () => D(new Date(y, mo + 1, 1, 12), new Date(y, mo + 2, 0, 12))],
+    [/\bthis quarter\b/, () => quarter(0)],
+    [/\b(?:last|previous) quarter\b/, () => quarter(1)],
+    [/\b(?:past|last|previous)\s+(\d{1,3})\s+(day|week|month)s?\b/, m => { const n = +m[1]; return D(m[2] === 'month' ? monthsBack(n) : addDays(t, -(m[2] === 'week' ? n * 7 : n) + 1), t); }],
     [/\bpast week\b/, () => D(addDays(t, -6), t)],
     [/\bpast month\b/, () => D(addDays(t, -29), t)],
     [/\b(?:last|previous) week(?:'s)?\b/, () => D(addDays(monday, -7), addDays(monday, -1))],
@@ -81,7 +110,7 @@ function extractDates(text, future) {
     [/\b(?:last|previous) year(?:'s)?\b/, () => D(new Date(y - 1, 0, 1, 12), new Date(y - 1, 11, 31, 12))],
     [/\bthis year(?:'s)?\b|\byear to date\b|\bytd\b/, () => D(new Date(y, 0, 1, 12), t)],
   ];
-  for (const [re, fn] of PERIODS) { const m = re.exec(text); if (m) return { range: fn(m), rest: cut(m) }; }
+  for (const [re, fn] of PERIODS) { const m = re.exec(text); const range = m && fn(m); if (range) return { range, rest: cut(m) }; }
 
   const first = findDay(text, future);
   if (first) {
@@ -129,7 +158,7 @@ function nameScore(label, words, initials = []) {
   });
   if (hits.length === toks.length) score += 2;       // whole name given
   else if (hits.length && toks.some(t => !hits.includes(t) && initials.includes(t[0]))) score += .6;   // "Pat S"
-  return { score, hits };
+  return { score, hits, fuzzy: !toks.some(t => words.includes(t)) };   // fuzzy: only a near-miss spelling matched
 }
 // Best matches among clients, leads and employees. Ties are returned together so we can ask.
 function findPeople(text) {
@@ -138,13 +167,13 @@ function findPeople(text) {
   const rank = (list, labels) => {
     const scored = list.map(o => {
       const best = labels(o).map(l => nameScore(l, words, initials)).sort((a, b) => b.score - a.score)[0];
-      return { o, score: best.score, hits: best.hits };
+      return { o, score: best.score, hits: best.hits, fuzzy: best.fuzzy };
     }).filter(x => x.score > 0).sort((a, b) => b.score - a.score);
     return scored.filter(x => x.score === scored[0].score);
   };
   const num = /(?:\bclient\s*#?|#)\s*(\d{1,4})\b/.exec(text);
   let clients = num ? S.clients.filter(c => +c.num === +num[1]).map(o => ({ o, score: 9, hits: [] })) : [];
-  if (!clients.length) clients = rank(S.clients, c => [c.name, c.contact, c.contact2, c.contact3]);
+  if (!num) clients = rank(S.clients, c => [c.name, c.contact, c.contact2, c.contact3]);   // an unknown number is never guessed from names
   return {
     clients,
     leads: rank((S.leads || []).filter(l => l.status !== 'converted'), l => [l.name]),
@@ -153,28 +182,40 @@ function findPeople(text) {
 }
 
 // ═══════════════════════════ reading a message ═══════════════════════════
-const num = s => parseFloat(String(s).replace(/,/g, '')) * (/k$/i.test(s) ? 1000 : 1);
-const NUMW = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+const num = s => parseFloat(String(s).replace(/,/g, '')) * (/(k|grand|thousand)$/i.test(s) ? 1000 : /(m|million)$/i.test(s) ? 1e6 : 1);
+const ONES = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const TENW = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const WORD_NUM = new RegExp(`\\b(?:(${TENW.join('|')})(?:[\\s-](${ONES.slice(0, 9).join('|')}))?|(${ONES.join('|')}))(?=(?:\\s+and\\s+a\\s+half)?\\s+(?:hours?|hrs?|miles?|days?|weeks?|months?)\\b)`, 'g');
+// "twenty five hours" → "25 hours", "2 1/2 hours" → "2.5 hours", "half an hour" → "0.5 hour"
+const tidyNumbers = t => t
+  .replace(WORD_NUM, (m, ten, unit, one) => String(one ? ONES.indexOf(one) + 1 : (TENW.indexOf(ten) + 2) * 10 + (unit ? ONES.indexOf(unit) + 1 : 0)))
+  .replace(/\ban hour and a half\b/g, '1.5 hours')
+  .replace(/\b(\d+)\s+(?:and\s+a\s+half|1\/2)(?=\s*(?:hours?|hrs?|miles?)\b)/g, '$1.5')
+  .replace(/(?<![\d/])\b(?:a\s+)?(?:half|1\/2)\s+(?:an?\s+)?(?=(?:hour|hr|mile)s?\b)/g, '0.5 ');
 
 function parse(raw) {
   const p = { raw: raw.trim() };
   let t = ' ' + p.raw.toLowerCase().replace(/[’‘]/g, "'").replace(/[“”]/g, '"') + ' ';
-  t = t.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(hours?|hrs?|miles?)\b/g, (m, n, u) => `${NUMW[n]} ${u}`);
+  t = tidyNumbers(t);
 
   const take = (re, fn) => { const m = re.exec(t); if (m) { fn(m); t = t.slice(0, m.index) + ' ' + t.slice(m.index + m[0].length); } };
   take(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/, m => { const o = new RegExp(m[0].replace(/[.+]/g, '\\$&'), 'i').exec(p.raw); p.email = o ? o[0] : m[0]; });
-  take(/(?:\+?1[\s.-]?)?(?:\(\d{3}\)\s?|\b\d{3}[\s.-]?)\d{3}[\s.-]?\d{4}\b|\b\d{3}-\d{4}\b/, m => {
+  take(/(?:\+?1[\s.-]?)?(?:\(\d{3}\)\s*-?\s*|\b\d{3}(?:\s*[.-]\s*|\s)?)\d{3}(?:\s*[.-]\s*|\s)?\d{4}\b|\b\d{3}-\d{4}\b/, m => {
     const d = m[0].replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
     p.phone = d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : `${d.slice(0, 3)}-${d.slice(3)}`;
   });
   const future = /\b(task|remind|reminder|to-?do|due|follow up)\b/.test(t);
   const dates = extractDates(t, future); p.range = dates.range; t = dates.rest;
+  // Wording that changes how much or when, which would otherwise be read as something else
+  if (/\b\d+\s*(?:minutes?|mins?)\b|\beach way\b|\bround trip\b|\bodometer\b|\b\d{4,}\s*(?:to\b|-)\s*\d{4,}\b|(?<![\d$-])\b\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\.?)?\s*(?:-|–|to\b|until\b|till\b)\s*\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\b\.?)?(?![\d-])/.test(t))
+    p.unclear = 'Please give me one total number, like "8 hours" or "42 miles". I don\'t work out time ranges, minutes, odometer readings or round trips.';
+  if (/\bthe \d{1,2}(?:st|nd|rd|th)\b(?!\s+contact)|\bago\b|\b\d{1,2}(?:st|nd|rd|th) of\b/.test(t)) p.badDate = 'I\'m not sure which date you mean. Say it like "December 15".';
   take(/(\d+(?:\.\d+)?)\s*(?:%|percent\b)/, m => p.percent = +m[1]);
-  take(/(\d[\d,]*(?:\.\d+)?)\s*(?:mi\b|miles?\b)/, m => p.miles = num(m[1]));
-  take(/(\d+(?:\.\d+)?)\s*(?:h\b|hr\b|hrs\b|hours?\b)/, m => p.hours = +m[1]);
-  take(/\$\s?(\d[\d,]*(?:\.\d+)?k?)\b|\b(\d[\d,]*(?:\.\d+)?k?)\s*(?:dollars?|bucks)\b/, m => p.amount = num(m[1] || m[2]));
+  take(/((?:\d[\d,]*(?:\.\d+)?|\.\d+)k?)\s*(?:mi\b|miles?\b)/, m => p.miles = num(m[1]));
+  take(/(\d+(?:\.\d+)?|\.\d+)\s*(?:h\b|hr\b|hrs\b|hours?\b)/, m => p.hours = +m[1]);
+  take(/\$\s?((?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:\s*(?:k|m|grand|thousand|million)\b)?)|\b(\d[\d,]*(?:\.\d+)?(?:\s*(?:k|grand|thousand))?)\s*(?:dollars?|bucks)\b|\b(\d[\d,]*(?:\.\d+)?\s*grand)\b/, m => p.amount = num(m[1] || m[2] || m[3]));
   take(/(?:\bclient\s*#?|#)\s*\d{1,4}\b/, () => {});
-  const bare = t.match(/(?<![a-z0-9#])\d[\d,]*(?:\.\d+)?k?(?![a-z0-9])/);
+  const bare = t.match(/(?<![a-z0-9#.])(?:\d[\d,]*(?:\.\d+)?|\.\d+)k?(?![a-z0-9])/);
   if (bare) p.bare = num(bare[0]);
 
   p.text = t;                                        // what's left, for keyword matching
@@ -196,12 +237,14 @@ const stop = (message, action) => { const e = new Error(message); e.stop = true;
 function pick(p, slots, kind, question) {
   if (slots[kind]) return slots[kind];
   const found = p.people[kind + 's'];
-  if (found.length === 1) return (slots[kind] = found[0].o);
   const label = { client: clientName, lead: leadName, employee: e => e.name }[kind];
+  if (found.length === 1 && !found[0].fuzzy) return (slots[kind] = found[0].o);
+  if (found.length === 1) throw need(kind, `Did you mean ${label(found[0].o)}?`, [{ label: `Yes, ${label(found[0].o)}`, set: { [kind]: found[0].o } }]);
   if (found.length > 1) throw need(kind, `I found more than one match. Which ${kind} do you mean?`,
     found.slice(0, 6).map(x => ({ label: label(x.o) + (kind === 'client' ? ` (#${x.o.num})` : ''), set: { [kind]: x.o } })));
   throw need(kind, question);
 }
+const onlyOne = list => list.length === 1 && !list[0].fuzzy ? list[0].o : null;   // safe to link without asking
 const goClient = c => ({ label: `Open ${clientName(c)}`, run: () => { hide(); openClient(c.id); } });
 const goLead = l => ({ label: `Open ${leadName(l)}`, run: () => { hide(); openLead(l.id); } });
 const goView = (v, label) => ({ label, run: () => { hide(); nav(v); } });
@@ -384,7 +427,7 @@ function qMoney(p) {
   const stmt = sum(S.clients.flatMap(c => (c.statements || []).flatMap(s => s.checks || [])).filter(sent), x => x.amount);
   const otherOut = sum(manual.filter(e => e.dir === 'out' && sent(e)), e => e.amount);
   const note = 'This is money that actually moved, by payment date. It is not profit: labor and mileage are not subtracted, and archived clients are not included.';
-  if (/\b(spent|spend|expenses?|paid out|went out)\b/.test(p.kw)) {
+  if (/\b(spent|spend|expenses?|paid out|pay out|went out)\b|\b(did|do|have) (we|i) (pay|paid)\b|\b(we|i) paid\b/.test(p.kw) && !/\b(got|been|get) paid\b/.test(p.kw)) {
     return table(`You paid out ${money(stmt + otherOut)}, ${rangeLabel(range)}.`, ['Money out', 'Amount'],
       [['Checks to clients (statements)', money(stmt)], ['Other expense entries', money(otherOut)]], ['Total', money(stmt + otherOut)], 'Employee payroll is separate. Ask for payroll to see it.');
   }
@@ -429,7 +472,7 @@ async function qTasks(p) {
 
 function qInvoices(p, slots) {
   const only = slots.client || (p.people.clients.length === 1 ? p.people.clients[0].o : null);
-  const unpaid = /\b(unpaid|outstanding|open|due)\b/.test(p.kw);
+  const unpaid = /\b(unpaid|outstanding|open|due|overdue)\b|\bnot (been )?paid\b|\b(hasn't|haven't|has not|have not) (been )?paid\b/.test(p.kw);
   const rows = (S.invoices || []).filter(i => (!only || i.clientId === only.id) && (!unpaid || i.status !== 'paid'))
     .map(i => { const c = S.clients.find(c => c.id === i.clientId); return [i.num, c ? clientName(c) : 'Archived', i.date || '', i.status, i.total || 0, calcInvOutstanding(i)]; })
     .filter(r => inRange(r[2], p.range));
@@ -456,16 +499,21 @@ async function verify(table, match, check) {
   const row = await DB.readRow(table, match);
   if (!row || (check && !check(row))) throw new Error('The database did not confirm the save. Please check the page before trying again.');
 }
-const addMode = p => /\b(replace|instead|correct(ion)?|total of|change .* to)\b/.test(p.kw) ? 'replace' : 'add';
+// Adding is the default; only clear wording overwrites what is already logged
+const addMode = p => /\b(replace|overwrite|total of)\b/.test(p.kw) ? 'replace' : 'add';
+const checkWording = (p, ...keys) => keys.forEach(k => { if (p[k]) throw stop(p[k]); });
+const unknownJob = (p, slots) => { if (!slots.client && !p.people.clients.length && /\b(job|estate|house)\b/.test(p.kw)) throw stop('I couldn\'t find that job among your clients, so nothing was logged. Check the name and ask again.'); };
 
 // Miles are logged per day and split between jobs; this builds the whole day so nothing already logged is lost
 async function wMiles(p, slots) {
+  checkWording(p, 'unclear', 'badDate');
   const miles = slots.miles ?? p.miles ?? (slots.asked === 'miles' ? p.bare : undefined) ?? p.bare;
   if (!(miles > 0)) { slots.asked = 'miles'; throw need('miles', 'How many miles? You can add the job too, like "42 for Smith".'); }
   slots.miles = miles;
   const date = (p.range || slots.range)?.from || iso(today());
   if (p.range && p.range.from !== p.range.to) throw stop('I can only log miles for one day at a time. Which day?');
   if (!slots.client && p.people.clients.length) pick(p, slots, 'client');
+  unknownJob(p, slots);
   const job = slots.client || null;
 
   const rows = await DB.loadMileageDays();
@@ -506,6 +554,7 @@ async function wMiles(p, slots) {
 }
 
 async function wHours(p, slots) {
+  checkWording(p, 'unclear', 'badDate');
   const hours = slots.hours ?? p.hours ?? p.bare;
   if (!(hours > 0)) throw need('hours', 'How many hours?');
   slots.hours = hours;
@@ -513,7 +562,13 @@ async function wHours(p, slots) {
   const emp = pick(p, slots, 'employee', 'Who worked those hours?');
   const date = (p.range || slots.range)?.from || iso(today());
   if (p.range && p.range.from !== p.range.to) throw stop('I can only log hours for one day at a time. Which day?');
+  // An employee's surname alone ("Mike Jones") is not a job name
+  if (!/\b(job|estate|house)\b/.test(p.kw)) {
+    const staff = new Set(p.people.employees.flatMap(x => x.hits));
+    p = { ...p, people: { ...p.people, clients: p.people.clients.filter(x => !x.hits.length || !x.hits.every(w => staff.has(w))) } };
+  }
   if (!slots.client && p.people.clients.length) pick(p, slots, 'client');
+  unknownJob(p, slots);
   const job = slots.client || null;
   const snap = emp.isOwner ? 'kevin' : String(emp.id);
 
@@ -553,6 +608,7 @@ async function wHours(p, slots) {
 }
 
 async function wSale(p, slots) {
+  checkWording(p, 'badDate');
   const c = pick(p, slots, 'client', 'Which client is the consignment sale for?');
   const amount = slots.amount ?? p.amount ?? p.bare;
   if (!(amount > 0)) throw need('amount', `How much did it sell for? (${clientName(c)})`);
@@ -623,6 +679,7 @@ async function wField(p, slots) {
   else value = (slots.asked === key ? p.raw : tailText(p.raw)) ?? value;
   if (value === undefined || value === null || value === '') { slots.asked = key; throw need(key, `What is the new ${f.label}?`); }
   slots.value = value;
+  delete slots.asked;                                // a later "second contact" is not a new value
   const name = useLead ? leadName(rec) : clientName(rec);
   const prop = useLead ? key : (f.kind === 'contact' ? key + (slot > 1 ? slot : '') : (f.key || key));
   const col = useLead ? key : (f.kind === 'contact' ? prop : f.col);
@@ -676,7 +733,7 @@ async function wFee(p, slots) {
   const m = /"([^"]+)"/.exec(p.raw) || /\b(?:called|named)\s+([^,.$]+)/i.exec(p.raw) || /\b(?:add|charge|put)\s+(?:an?\s+)?(?:\$?[\d,.]+\s+(?:dollars?\s+)?)?(.*?)\s*\bfee\b/i.exec(p.raw);
   const found = m && m[1].replace(/\$?[\d,.]+/g, '').replace(/^\s*(an?|the)\s+/i, '').trim();
   if (found) slots.label = found;
-  if (slots.asked === 'label') slots.label = p.raw.replace(/\bfee\b/i, '').trim();
+  if (slots.asked === 'label') { slots.label = p.raw.replace(/\bfee\b/i, '').trim(); delete slots.asked; }
   if (!slots.label) { slots.asked = 'label'; throw need('label', 'What should the fee be called?'); }
   const name = slots.label[0].toUpperCase() + slots.label.slice(1);
   return {
@@ -693,6 +750,7 @@ async function wFee(p, slots) {
 }
 
 async function wTask(p, slots) {
+  checkWording(p, 'badDate');
   if (!slots.text) {
     const m = /\b(?:task|remind me|reminder|to-?do)\b\s*(?:to|:|for)?\s*(.+)/i.exec(p.raw);
     let text = slots.asked === 'text' ? p.raw : m && m[1];
@@ -702,12 +760,13 @@ async function wTask(p, slots) {
     slots.range = p.range;
   }
   const due = slots.range?.from || null, text = slots.text;
-  const c = p.people.clients.length === 1 ? p.people.clients[0].o : null;
+  const c = onlyOne(p.people.clients);
   const list = slots.list || (c ? (slots.list = (S.taskLists || []).find(l => l.clientId === c.id)) : null);
   return {
     question: `Add the task "${text}"${due ? ` due ${dLabel(due)}` : ''}?`,
     rows: [['Task', '', text], ['List', '', list ? list.name : 'General'], ['Due', '', due ? dLabel(due) : '(none)']], action: goView('tasks', 'Open Tasks'),
     commit: async () => {
+      while (await DB.readRow('tasks', { id: S.nextTaskId })) S.nextTaskId++;   // the phone may have used it
       const t = { id: S.nextTaskId++, text, listId: list?.id ?? null, clientId: list?.clientId ?? null, due, done: false };
       await DB.upsertTask(t); await verify('tasks', { id: t.id }, r => r.text === text);
       S.tasks.push(t); await DB.saveSettings(S.settings, stamp()); renderSidebar();
@@ -760,20 +819,25 @@ async function wNewLead(p, slots) {
 
 async function wNewClient(p, slots) {
   if (!slots.name) {
-    const m = /\bclient\b\s*(?:for|named|called|:)?\s*([^,]+)/i.exec(p.raw);
+    const m = /\bclient\b\s*(?:for|named|called|:)?\s*([^,]+?)(?=\s*(?:,|\bat\b|\bphone\b|\bnumber\b|\bemail\b|\baddress\b|\(?\d{3}|[a-z0-9._%+-]+@|$))/i.exec(p.raw);
     const name = slots.asked === 'name' ? p.raw : m && m[1].trim();
     if (!name) { slots.asked = 'name'; throw need('name', 'What is the client\'s name?'); }
     slots.name = name.replace(/\b\w/g, x => x.toUpperCase());
+    slots.phone = p.phone || ''; slots.email = p.email || '';
+    const at = /\b(?:at|address(?: is)?)\s+(\d+\s+[^,]+)/i.exec(p.raw); slots.address = at && !/^\d{3}[-.\s]?\d{3}/.test(at[1]) ? at[1].trim() : '';
   }
   const dup = S.clients.some(c => (c.name || '').toLowerCase() === slots.name.toLowerCase());
   return {
-    question: `Create a new client named ${slots.name}?`, rows: [['Client', '', slots.name]],
+    question: `Create a new client named ${slots.name}?`,
+    rows: [['Client', '', slots.name], ...[['Phone', slots.phone], ['Email', slots.email], ['Address', slots.address]].filter(x => x[1]).map(([k, v]) => [k, '', v])],
     warn: dup ? 'There is already a client with this name.' : 'It gets the next client number and today as the start date.',
     commit: async () => {
       addClient();                                   // the app's own new-client setup
       const c = S.clients[S.clients.length - 1];
       await new Promise(r => setTimeout(r, 1200));   // let the blank record land before naming it
-      c.name = slots.name; await DB.upsertClient(c);
+      c.name = slots.name;
+      ['phone', 'email', 'address'].forEach(k => { if (slots[k]) c[k] = slots[k]; });
+      await DB.upsertClient(c);
       await verify('clients', { id: c.id }, r => r.name === slots.name);
       return `Created client #${c.num}, ${c.name}.`;
     },
@@ -786,7 +850,10 @@ async function wNote(p, slots) {
   const useLead = next || slots.lead || (!slots.client && !p.people.clients.length && p.people.leads.length);
   const rec = useLead ? pick(p, slots, 'lead', 'Which lead?') : pick(p, slots, 'client', 'Which client or lead is the note for?');
   if (!slots.text) {
-    const q = /"([^"]+)"/.exec(p.raw) || /:\s*(.+)$/.exec(p.raw) || /\b(?:saying|that says|that)\s+(.+)$/i.exec(p.raw) || /\bto\s+(.+)$/i.exec(p.raw);
+    let to = /\bto\s+(.+)$/i.exec(p.raw);            // "add a note to Smith" names who, not what
+    const own = nameTokens(`${rec.name || ''} ${rec.contact || ''}`);
+    if (to && nameTokens(to[1]).every(w => own.includes(w))) to = null;
+    const q = /"([^"]+)"/.exec(p.raw) || /:\s*(.+)$/.exec(p.raw) || /\b(?:saying|that says|that)\s+(.+)$/i.exec(p.raw) || to;
     const text = slots.asked === 'text' ? p.raw : q && q[1].trim();
     if (!text) { slots.asked = 'text'; throw need('text', next ? 'What is the next task?' : 'What should the note say?'); }
     slots.text = text[0].toUpperCase() + text.slice(1);
@@ -808,7 +875,8 @@ async function wNote(p, slots) {
 
 // Income or expense entry on the Accounts page
 async function wEntry(p, slots) {
-  const dir = slots.dir || (slots.dir = /\b(expense|spent|paid|bought|cost)\b/.test(p.kw) ? 'out' : 'in');
+  checkWording(p, 'badDate');
+  const dir = slots.dir || (slots.dir = /\b(expense|spent|paid|bought|cost)\b/.test(p.kw) && !/\b(income|received|paid (us|me))\b/.test(p.kw) ? 'out' : 'in');
   const amount = slots.amount ?? p.amount ?? p.bare;
   if (!(amount > 0)) throw need('amount', 'How much?');
   slots.amount = amount;
@@ -820,13 +888,14 @@ async function wEntry(p, slots) {
     slots.range = p.range;
   }
   const date = slots.range?.from || iso(today());
-  const c = p.people.clients.length === 1 ? p.people.clients[0].o : null;
+  const c = onlyOne(p.people.clients);
   return {
     question: `Add ${dir === 'out' ? 'an expense' : 'income'} of ${money(amount)} for "${slots.text}" on ${dLabel(date)}?`,
     rows: [['Type', '', dir === 'out' ? 'Expense' : 'Income'], ['Amount', '', money(amount)], ['Description', '', slots.text], ['Status', '', dir === 'out' ? 'Cleared' : 'Deposited']],
     action: goView('accounts', 'Open Accounts'),
     commit: async () => {
       const a = S.accounts;
+      while (await DB.readRow('manual_entries', { id: a.nextManualId })) a.nextManualId++;   // another computer may have used it
       const e = { id: a.nextManualId++, desc: slots.text, amount, dir, status: dir === 'out' ? 'cleared' : 'deposited', date, ref: '', clientId: c?.id ?? null, notes: '' };
       await DB.upsertManualEntry(e); await verify('manual_entries', { id: e.id }, r => r.description === e.desc);
       a.manualEntries.unshift(e);
@@ -871,13 +940,15 @@ const INTENTS = {
 // Scores every possible meaning; returns [[intent, confidence, presetSlots]] best first
 function classify(p) {
   const k = p.kw, out = [];
-  const writing = WRITE_VERB.test(k) && !/^\s*(show|what|whats|how|give|list|tell|who)\b/.test(k);
+  const spending = /^\s*(?:(?:i|we)\s+)?(?:just\s+)?(spent|paid|bought)\b/i.test(p.raw) && (p.amount !== undefined || p.bare !== undefined);
+  const writing = spending || WRITE_VERB.test(k) && !/^\s*(show|what|whats|how|give|list|tell|who)\b/.test(k);
   const add = (id, score, slots) => out.push([id, score, slots || {}]);
   const has = re => re.test(k);
   const anyone = p.people.clients.length || p.people.leads.length;
+  const staff = p.people.employees.length;
 
   if (has(/^\s*(help|what can you do|how do i use)/)) add('help', 1);
-  if (has(/^\s*(open|go to|goto|take me|bring up|pull up)\b/) || has(/\b(full app|full page)\b/)) add('open', .9);
+  if (has(/^\s*(open|go to|goto|take me|bring up|pull up)\b/) && !has(/^\s*open (invoices|tasks)\b/) || has(/\b(full app|full page)\b/)) add('open', .9);
 
   if (writing) {
     if (p.miles !== undefined || has(/\b(mileage|miles|drove)\b/)) add('logMiles', .9);
@@ -903,12 +974,12 @@ function classify(p) {
     if (has(/\bflat (rate|fee)\b|\bcontract (price|amount)\b|\bjob price\b/)) field = 'flatRate';
     if (has(/\bconsignment (fee)\b/)) field = 'consignmentFee';
     if (has(/\bconsignment (hourly )?rate\b/)) field = 'consignmentRate';
-    if (has(/\bdumpster\b/)) field = has(/\b(actual|actually|final|came to|paid)\b/) ? 'dumpsterActual' : 'dumpsterEst';
+    if (has(/\bdumpster\b/) && !has(/\b(expense|income)\b/)) field = has(/\b(actual|actually|final|came to|paid)\b/) ? 'dumpsterActual' : 'dumpsterEst';
     const aboutText = has(/\b(tasks?|notes?|remind(er)?|to-?do)\b/);       // the words are the content, not a field
     if (field && !aboutText && !has(/\bnew (lead|client)\b|\badd (a )?(lead|client)\b/)) add('field', .91, { field });
 
     if (!aboutText && has(/\bfee\b/) && !has(/\bconsignment fee\b|\bflat fee\b/)) add('fee', .86);
-    if (!aboutText && has(/\b(expense|income|spent)\b/)) add('entry', .85);
+    if (!aboutText && (has(/\b(expense|income|spent)\b/) || spending && !field)) add('entry', .85);
     if (has(/\b(status|active|inactive|closed|invoiced|check sent|agreement)\b/) && !field && anyone) add('status', .82);
   }
   // A dollar amount with nothing saying what it is: offer the possibilities instead of guessing
@@ -918,14 +989,15 @@ function classify(p) {
   }
 
   if (!out.some(x => x[1] >= .7)) {
-    if (has(/\bpayroll\b|\bpay ?day\b|\bwages\b|\bowe (my |the )?(employees|guys|crew)\b/)) add('payroll', .95);
+    if (has(/\bpayroll\b|\bpay ?day\b|\bwages\b|\bowe (my |the )?(employees|guys|crew)\b/) || staff && has(/\b(owe|pay|paid|earn|earned|make|made)\b/)) add('payroll', .95);
     if (has(/\bhours\b|\bman hours\b|\bmix hours\b/) || p.hours !== undefined && !writing) add('hours', .85);
     if (has(/\bmileage\b|\bmiles\b|\bdriven\b|\bdrove\b/)) add('mileage', .85);
-    if (has(/\bprofit/)) add('profit', .88);
-    if (has(/\b(who|which clients?)\b.*\b(owe|owes)\b|\boutstanding balances?\b|\bowed to me\b|\bunpaid (balances|clients)\b/)) add('owed', .9);
+    const profit = has(/\bprofit|\bnet\b|\bmargin\b/) || p.people.clients.length && has(/\b(make|made|earn|earned|lose|lost)\b/);
+    if (profit) add('profit', .88);
+    if (!anyone && !has(/\binvoices?\b/) && has(/\b(who|which clients?)\b.*\b(owe|owes)\b|\boutstanding\b|\bowed\b|\bowes? (us|me)\b|\b(anyone|anybody) (still )?owes?\b|\bunpaid (balances|clients)\b|\bwho (still )?(hasn't|has not) paid\b/)) add('owed', .9);
     if (has(/\b(consignment|private|outsourced) sales?\b|\bsales\b|\bsold\b/)) add('sales', .84);
     if (has(/\binvoices?\b/)) add('invoices', .83);
-    if (has(/\b(make|made|earn|earned|revenue|income|took in|brought in|collected|received|spent|expenses?|money)\b/) && !has(/\bprofit/)) add('money', .86);
+    if (has(/\b(make|made|earn|earned|revenue|income|took in|brought in|collected|received|spent|expenses?|money|paid|pay out)\b/) && !profit && !anyone && !staff && !has(/\bowed?s?\b|\binvoices?\b|\bhasn't\b/)) add('money', .86);
     if (has(/\btasks?\b|\bto-?do\b|\bon my (list|plate)\b|\bfollow ups?\b/)) add('tasks', .85);
     if (has(/\bleads?\b/) && !p.people.leads.length) add('leads', .86);
     if (has(/\bclients\b|\bjobs\b/) && !anyone) add('clients', .75);
@@ -950,6 +1022,7 @@ function help() {
 
 // Things that are deliberately left to the full pages in this beta
 function handOff(p) {
+  if (/^\s*(show|what|how|did|who|which|has|have|list)\b/i.test(p.raw)) return null;   // a question, not a request
   if (/\b(tasks?|notes?|remind(er)?|to-?do)\b/.test(p.kw) && !/\b(delete|remove|erase)\b/.test(p.kw)) return null;
   if (!WRITE_VERB.test(p.kw) && !/\b(delete|remove|erase|archive|send|email|print)\b/.test(p.kw)) return null;
   const c = p.people.clients.length === 1 ? p.people.clients[0].o : null;
@@ -968,18 +1041,18 @@ let practice = (() => { try { return localStorage.getItem('assist_practice') !==
 
 async function runIntent(id, p, slots) {
   const it = INTENTS[id];
-  if (!it.write) {
-    const res = await it.run(p, slots);
-    const quick = /\bhow (much|many)\b|\btotal\b/i.test(p.raw) && !/\b(break ?down|list|show|who|which|each|by)\b/i.test(p.raw);
-    if (res?.table && quick && !['payroll', 'help', 'info'].includes(id)) res.collapsed = true;
-    return res;
-  }
   try {
+    if (!it.write) {
+      const res = await it.run(p, slots);
+      const quick = /\bhow (much|many)\b|\btotal\b/i.test(p.raw) && !/\b(break ?down|list|show|who|which|each|by)\b/i.test(p.raw);
+      if (res?.table && quick && !['payroll', 'help', 'info'].includes(id)) res.collapsed = true;
+      return res;
+    }
     const plan = await it.write(p, slots);
     pending = { id, slots, p, plan };
     return { card: plan, pending };
   } catch (e) {
-    if (e.need) { pending = { id, slots, p, waiting: e.need }; return ask(e.message, e.choices && e.choices.map(c => ({ label: c.label, pick: () => resume(c.set) }))); }
+    if (e.need) { pending = { id, slots, p, waiting: e.need, only: e.choices?.length === 1 ? e.choices[0].set : null }; return ask(e.message, e.choices && e.choices.map(c => ({ label: c.label, pick: () => resume(c.set) }))); }
     pending = null;
     if (e.stop) return { text: e.message, action: e.action };
     throw e;
@@ -996,9 +1069,17 @@ async function resume(set) {
 function merged(q, p) {
   const m = { ...q.p, raw: p.raw, kw: q.p.kw + p.kw, people: { ...q.p.people } };
   ['amount', 'miles', 'hours', 'percent', 'phone', 'email', 'bare', 'range'].forEach(k => { if (p[k] !== undefined && p[k] !== null) m[k] = p[k]; });
-  ['clients', 'leads', 'employees'].forEach(k => {
-    if (p.people[k].length) { m.people[k] = p.people[k]; delete q.slots[k.slice(0, -1)]; }
-  });
+  m.unclear = p.unclear; m.badDate = p.badDate;
+  // Naming a client or a lead replaces whichever of the two was there before
+  if (p.people.clients.length || p.people.leads.length) {
+    m.people.clients = p.people.clients; m.people.leads = p.people.leads; delete q.slots.client; delete q.slots.lead;
+  }
+  if (p.people.employees.length) { m.people.employees = p.people.employees; delete q.slots.employee; }
+  // "make it 450": a plain number corrects the card's main number
+  if (!q.waiting && p.bare !== undefined && p.amount === undefined && p.miles === undefined && p.hours === undefined) {
+    const k = { logMiles: 'miles', logHours: 'hours', sale: 'amount', fee: 'amount', entry: 'amount', field: 'amount' }[q.id];
+    if (k) { delete q.slots[k]; m[k] = p.bare; }
+  }
   ['amount', 'miles', 'hours'].forEach(k => { if (p[k] !== undefined) delete q.slots[k]; });
   if (p.range) q.slots.range = p.range;
   return m;
@@ -1007,7 +1088,9 @@ function merged(q, p) {
 async function handle(raw) {
   const p = parse(raw);
   const low = p.raw.toLowerCase().replace(/[.!]+$/, '');
-  if (pending?.plan && /^(y|yes|yep|yeah|confirm|do it|ok|okay|save( it)?|correct|sure|go ahead)$/.test(low)) return confirm(pending);
+  const yes = /^(y|yes|yep|yeah|confirm|do it|ok|okay|save( it)?|correct|sure|go ahead)$/.test(low);
+  if (pending?.plan && yes) return confirm(pending);
+  if (pending?.only && yes) return resume(pending.only);
   if (pending && /^(n|no|nope|cancel|never ?mind|stop|forget it)$/.test(low)) { pending = null; return say('Cancelled. Nothing was changed.'); }
   await refreshLeads();
   p.people = findPeople(low);
@@ -1020,7 +1103,7 @@ async function handle(raw) {
     const fresh = top && top[1] >= .75 && (WRITE_VERB.test(p.kw) || ASKING.test(p.kw)) && !/^\s*(for|on|at|make it|change it|actually|replace)\b/.test(p.kw);
     if (!fresh) {
       const hasDetail = q.waiting || p.range || p.amount !== undefined || p.bare !== undefined || p.miles !== undefined || p.hours !== undefined || p.percent !== undefined || p.phone || p.email
-        || p.people.clients.length || p.people.employees.length || /\b(private|outsourced|replace|called|named|second|primary)\b/.test(p.kw);
+        || p.people.clients.length || p.people.leads.length || p.people.employees.length || p.unclear || p.badDate || /\b(private|outsourced|replace|called|named|second|primary)\b/.test(p.kw);
       if (hasDetail) { pending = null; return runIntent(q.id, merged(q, p), q.slots); }
       const slot = { sale: 'label', fee: 'label', task: 'text', note: 'text' }[q.id];
       const words = p.raw.replace(/^(?:(?:no|actually)[, ]+)?(?:it'?s|its|name it|call it|make it)?\s*/i, '').replace(/[.!]+$/, '').trim();
@@ -1056,7 +1139,15 @@ async function confirm(q) {
   if (!q || pending !== q || !q.plan) return say('That request is no longer waiting. Ask me again.');
   pending = null;
   if (practice) return say('Practice mode is on, so nothing was saved. Turn it off (bottom of the screen) when you want changes to count.');
-  // Rebuild from current data first, in case the phone or another computer changed it while the card was open
+  // Rebuild from current data first, in case the phone or another computer changed it while the card was open.
+  // Records are looked up again by id, because a refresh replaces the objects this request was holding.
+  await refreshLeads();
+  for (const [k, list] of [['client', S.clients], ['lead', S.leads], ['employee', S.employees], ['task', S.tasks]]) {
+    if (!q.slots[k]) continue;
+    const cur = (list || []).find(x => x.id === q.slots[k].id);
+    if (!cur) return say('That record is no longer there. Nothing was saved.');
+    q.slots[k] = cur;
+  }
   const fresh = await INTENTS[q.id].write(q.p, q.slots);
   if (JSON.stringify(fresh.rows) !== JSON.stringify(q.plan.rows)) {
     pending = { ...q, plan: fresh };
@@ -1135,7 +1226,7 @@ function render(res) {
     const t = res.table; navigator.clipboard.writeText([t.columns, ...t.rows, ...(t.foot ? [t.foot] : [])].map(r => r.join('\t')).join('\n'));
     ev.target.textContent = 'Copied';
   }));
-  (res.choices || []).forEach(c => btns.appendChild(button(c.label, 'btn-s', () => { btns.remove(); turn(c.label, c.pick); })));
+  (res.choices || []).forEach(c => btns.appendChild(button(c.label, 'btn-s ba-choice', () => { btns.remove(); turn(c.label, c.pick); })));
   if (res.card) {
     const plan = res.card, mine = res.pending;
     const card = el('div', 'ba-card');
@@ -1162,6 +1253,7 @@ async function turn(userText, fn) {
   const col = log.firstChild;
   // Only the newest card can be confirmed
   col.querySelectorAll('.ba-confirm').forEach(b => b.parentElement.remove());
+  col.querySelectorAll('.ba-choice').forEach(b => b.remove());   // old choices would answer the newer request
   let mine = null;
   if (userText) { mine = el('div', 'ba-me', h(userText)); col.appendChild(mine); }
   const wait = el('div', 'ba-it', '…'); col.appendChild(wait);

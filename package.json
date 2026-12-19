@@ -1,6 +1,6 @@
 {
   "name": "integrity-bookkeeping",
-  "version": "1.4.2",
+  "version": "2.0.0",
   "description": "Bookkeeping app for Integrity Estate Liquidation",
   "author": "Open Door Media",
   "main": "main.js",
@@ -10,13 +10,17 @@
   },
   "build": {
     "appId": "com.integrityelc.bookkeeping",
-    "productName": "Integrity Bookkeeping",
+    "productName": "Integrity Bloom",
     "files": [
       "app.html",
       "main.js",
       "preload.js",
       "db.js",
-      "assets/**/*"
+      "assets/**/*",
+      "assistant.js",
+      "voice.js",
+      "voice-main.js",
+      "vendor/vosk.js"
     ],
     "publish": {
       "provider": "github",
@@ -36,7 +40,10 @@
     },
     "mac": {
       "target": "dmg",
-      "icon": "assets/icon.icns"
+      "icon": "assets/icon.icns",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Used so you can talk to the assistant."
+      }
     },
     "linux": {
       "target": "AppImage"

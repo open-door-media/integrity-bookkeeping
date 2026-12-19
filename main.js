@@ -3,6 +3,7 @@ const { autoUpdater } = require('electron-updater');
 const nodemailer = require('nodemailer');
 const path = require('path');
 const fs = require('fs');
+require('./voice-main'); // offline speech model for hold-to-talk
 
 // ─── Gmail SMTP ───────────────────────────────────────────────────────────────
 // The address is not secret. The App Password is NOT stored in the code: it lives in a local file on each
@@ -17,7 +18,7 @@ autoUpdater.on('update-downloaded', () => {
   dialog.showMessageBox({
     type: 'info',
     title: 'Update Ready',
-    message: `Integrity Bookkeeping ${app.getVersion()} has been downloaded.`,
+    message: `Integrity Bloom ${app.getVersion()} has been downloaded.`,
     detail: 'The update will be installed when you restart the app.',
     buttons: ['Restart Now', 'Later'],
     defaultId: 0,
@@ -49,7 +50,7 @@ function createWindow() {
     height: 820,
     minWidth: 900,
     minHeight: 600,
-    title: 'Integrity Bookkeeping',
+    title: 'Integrity Bloom',
     backgroundColor: '#f7f5f2',   // matches the startup animation, so no white flash before it
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {

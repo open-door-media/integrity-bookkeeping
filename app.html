@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Integrity Bookkeeping</title>
+<title>Integrity Bloom</title>
 <link rel="icon" type="image/png" href="assets/icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500;9..40,600&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -2252,7 +2252,8 @@ function _clSearchIndex(c){
     c.contact3, c.phone3, c.email3,
     c.billTo, c.billAddr1, c.billAddr2, c.billCity, c.billState, c.billZip, c.billPhone, c.billEmail,
     c.payableTo, c.payableAddr1, c.payableCity, c.payableState, c.payableZip, c.payablePhone, c.payableEmail,
-    c.startDate, c.dpDate, c.dpCheck, c.notes, c.entryDetails, c.lotLocation,
+    c.startDate, c.dpDate, c.dpCheck, c.notes, c.entryDetails,
+    ...(DB.lotsState()==='ready'?(c.lots||[]).map(l=>l.location+' '+l.contents):[c.lotLocation]),
     fmtN(owed), fmtN(dp), fmtN(ct),
     ...(c.fees||[]).map(f=>f.name+' '+fmtN(f.amount)),
     ...(c.costAdjustments||[]).map(a=>a.desc+' '+fmtN(a.amount)),
@@ -2724,7 +2725,7 @@ function mkOverviewPanel(c){
         const grossS=sales.reduce((s,x)=>s+(x.gross||0),0);
         const grossP=ps.reduce((s,x)=>s+(x.price||0),0);
         const kevinPrivate=ps.filter(p=>!p.kevinBought).reduce((s,p)=>s+(p.price||0)*(100-(p.clientPct||50))/100,0);
-        const consFeeDeduction=c.consignmentFeeMode==='deferred'?(c.consignmentFee||0):0;
+        const consFeeDeduction=(c.consignmentFeeMode==='deferred'&&c.consignmentFeeInvStatus==='uninvoiced')?(c.consignmentFee||0):0;
         const finalChk=fromS+fromP-consFeeDeduction;
         const stmts=c.statements||[];
         const stmtExists=stmts.length>0;
@@ -3825,6 +3826,82 @@ function mkConsLaborCard(c){
 // Lot tracking (pre-financials): where this client's consignment stuff is, since when, and whether it's in a sale.
 // Stored on the client row (lot_location / lot_stored_date / lot_in_sale). Shows a setup note until those columns exist.
 function mkLotTracker(c){
+  return DB.lotsState()==='missing'?_mkLotSingle(c):_mkLotList(c);
+}
+// One row per storage spot (client_lots table)
+function _lotAge(since){
+  if(!since) return '';
+  const days=Math.max(0,Math.floor((new Date(td()+'T12:00:00')-new Date(since+'T12:00:00'))/86400000));
+  return days===0?'today':days===1?'1 day':days+' days';
+}
+function _lotSummary(c){
+  const lots=c.lots||[], inSale=lots.filter(l=>l.inSale).length;
+  if(!lots.length) return 'No lots yet';
+  return (lots.length===1?'1 lot':lots.length+' lots')+(inSale?' · '+inSale+' in a sale':'');
+}
+function _mkLotList(c){
+  const head=`<div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:8px"><div style="font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--p1)">Lot locations</div><div id="lotSum${c.id}" style="font-size:12px;color:var(--t2)">${DB.lotsState()==='ready'?_lotSummary(c):''}</div></div>`;
+  const box=inner=>`<div style="background:var(--p6);border-radius:var(--r2);padding:12px 14px;margin-bottom:14px">${head}${inner}</div>`;
+  if(DB.lotsState()!=='ready') return box('<div style="font-size:12px;color:var(--t2)">Lot locations could not be loaded. Check your connection and reload.</div>');
+  const rows=(c.lots||[]).map((l,i)=>{
+    const age=_lotAge(l.storedDate);
+    return `<div style="${i?'border-top:1px solid var(--bd);margin-top:12px;padding-top:12px':''}">
+      <div style="display:grid;grid-template-columns:1fr 150px auto auto;gap:10px;align-items:end">
+        <div><label class="fl">Where is it?</label><input class="fi" id="lotWhere${l.id}" type="text" maxlength="160" placeholder="Unit 21, back left, purple tape…" value="${esc(l.location)}" onchange="lotEdit(${c.id},${l.id},'location',this.value)"></div>
+        <div><label class="fl">Stored since <span id="lotAge${l.id}" style="font-weight:400;color:var(--t3)">${age?'· '+age:''}</span></label><input class="fi" id="lotDate${l.id}" type="date" value="${esc(l.storedDate)}" onchange="lotEdit(${c.id},${l.id},'storedDate',this.value)"></div>
+        <button class="btn ${l.inSale?'btn-p':'btn-s'} btn-sm" style="height:34px" onclick="lotEdit(${c.id},${l.id},'inSale',${!l.inSale})" title="Toggle whether this lot is currently in a sale">${l.inSale?IC.check+' ':''}In a sale</button>
+        <button class="btn btn-g btn-sm" style="height:34px;color:var(--err)" onclick="lotRemove(${c.id},${l.id})" title="Remove this lot">${IC.trash}</button>
+      </div>
+      <div style="margin-top:8px"><label class="fl">What's there?</label><textarea class="fi lot-what" rows="2" style="min-height:52px" placeholder="General household, about 10 boxes, things to watch for…" onchange="lotEdit(${c.id},${l.id},'contents',this.value)">${esc(l.contents)}</textarea></div>
+    </div>`;
+  }).join('');
+  return box(`${rows}<button class="btn btn-g btn-sm" style="margin-top:${rows?'10px':'0'}" onclick="lotAdd(${c.id})">${IC.plus} New lot</button>`);
+}
+window.lotAdd=id=>{
+  const c=S.clients.find(x=>x.id===id); if(!c) return;
+  const lot={id:gid(),clientId:id,location:'',contents:'',storedDate:'',inSale:false};
+  (c.lots||(c.lots=[])).push(lot);
+  DB.insertLot(id,lot); refreshSec('consignment');
+  document.getElementById('lotWhere'+lot.id)?.focus();
+};
+window.lotEdit=(id,lotId,f,v)=>{
+  const c=S.clients.find(x=>x.id===id), l=c&&(c.lots||[]).find(x=>x.id===lotId); if(!l) return;
+  l[f]=v;
+  const patch={[f]:v};
+  if(f==='location'&&String(v).trim()&&!l.storedDate) l.storedDate=patch.storedDate=td();   // first time a location is entered: start the clock today
+  DB.updateLot(lotId,patch);
+  if(f==='inSale'){ refreshSec('consignment'); return; }
+  // Text and date edits patch in place: re-rendering here would drop focus or swallow the next click
+  if(patch.storedDate!==undefined){
+    const d=document.getElementById('lotDate'+lotId), a=document.getElementById('lotAge'+lotId), age=_lotAge(l.storedDate);
+    if(d) d.value=l.storedDate;
+    if(a) a.textContent=age?'· '+age:'';
+  }
+};
+window.lotRemove=(id,lotId)=>{
+  const c=S.clients.find(x=>x.id===id), l=c&&(c.lots||[]).find(x=>x.id===lotId); if(!l) return;
+  const go=()=>{ c.lots=c.lots.filter(x=>x.id!==lotId); DB.deleteLot(lotId); refreshSec('consignment'); };
+  if(l.location.trim()||l.contents.trim()) confirmDel('Remove lot?',l.location.trim()||'This lot and its notes will be removed.',go);
+  else go();
+};
+function _handleLotEvent(eventType,lot,oldRow){
+  let c=null;
+  if(eventType==='DELETE'){
+    const lotId=Number(oldRow?.id);
+    c=S.clients.find(x=>(x.lots||[]).some(l=>l.id===lotId));
+    if(c) c.lots=c.lots.filter(l=>l.id!==lotId);
+  } else if(lot){
+    c=S.clients.find(x=>x.id===lot.clientId);
+    if(c){ const i=(c.lots||(c.lots=[])).findIndex(l=>l.id===lot.id); if(i>=0) c.lots[i]=lot; else c.lots.push(lot); }
+  }
+  if(!c||S.view!=='client'||S.openClient!==c.id) return;
+  // Never redraw the list out from under someone typing in it
+  const a=document.activeElement;
+  if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA')&&a.closest('.sb2')?.previousElementSibling?.dataset?.key==='consignment') return;
+  refreshSec('consignment');
+}
+// Original single-location card: used only until the client_lots table exists
+function _mkLotSingle(c){
   const head=`<div style="font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--p1);margin-bottom:8px">Lot location</div>`;
   const box=inner=>`<div style="background:var(--p6);border-radius:var(--r2);padding:12px 14px;margin-bottom:14px">${head}${inner}</div>`;
   if(!DB.lotColsReady()) return box(`<div style="font-size:12px;color:var(--t2)">Lot tracking needs a one-time database update (3 new columns on <b>clients</b>). Once it's been run, reload the app and the location fields will appear here.</div>`);
@@ -8105,6 +8182,7 @@ function setLinesStatus(c,lines,status){
     else if(l.source==='dumpster')c.dumpsterInvStatus=status;
     else if(l.source==='fee'){const f=c.fees.find(x=>x.id===l.sourceId);if(f)f.invStatus=status;}
     else if(l.source==='adjustment'){const a=(c.costAdjustments||[]).find(x=>x.id===l.sourceId);if(a)a.invStatus=status;}
+    else if(l.source==='cons_fee_deferred')c.consignmentFeeInvStatus=status;
   });
 }
 function setLineStatus(c,l,status){
@@ -8116,6 +8194,7 @@ function setLineStatus(c,l,status){
   else if(l.source==='dumpster')c.dumpsterInvStatus=status;
   else if(l.source==='fee'){const f=c.fees.find(x=>x.id===l.sourceId);if(f)f.invStatus=status;}
   else if(l.source==='adjustment'){const a=(c.costAdjustments||[]).find(x=>x.id===l.sourceId);if(a)a.invStatus=status;}
+  else if(l.source==='cons_fee_deferred')c.consignmentFeeInvStatus=status;
 }
 function allocateInvPayments(c,inv){
   const paidSoFar=(inv.checks||[]).filter(x=>x.status==='received'||x.status==='deposited')
@@ -8825,11 +8904,18 @@ window.openInvAddModal=()=>{
     const _hint=document.getElementById('inv_cons_labor_hint');
     if(_hint&&_uH>0.001){const _r=_clAddC.consignmentRate||25;_hint.textContent=_uH+'h × $'+_r+'/hr = $'+(Math.round(_uH*_r*100)/100).toFixed(2);}
   }
+  const _cfdOptEl=document.getElementById('inv_opt_cons_fee_deferred');
+  if(_cfdOptEl&&_clAddC){
+    const _showCFD=_clAddC.hasConsFee&&_clAddC.consignmentFeeMode==='deferred'&&(_clAddC.consignmentFee||0)>0&&_clAddC.consignmentFeeInvStatus==='uninvoiced';
+    _cfdOptEl.style.display=_showCFD?'':'none';
+    const _hintCFD=document.getElementById('inv_cons_fee_deferred_hint');
+    if(_hintCFD&&_showCFD)_hintCFD.textContent='Bill '+fmt(_clAddC.consignmentFee||0)+' via invoice — will not deduct from statement';
+  }
   om('invAddModal');
 };
 window.invSelOpt=opt=>{
   INV.selectedOpt=opt;
-  ['custom','forward','credit','cons_labor'].forEach(o=>document.getElementById('inv_opt_'+o)?.classList.remove('sel'));
+  ['custom','forward','credit','cons_labor','cons_fee_deferred'].forEach(o=>document.getElementById('inv_opt_'+o)?.classList.remove('sel'));
   document.getElementById('inv_opt_'+opt)?.classList.add('sel');
 };
 window.invModalNext=()=>{
@@ -8840,7 +8926,7 @@ window.invModalNext=()=>{
   document.getElementById('inv_add_btn').style.display='';
   document.getElementById('inv_back_btn').style.display='';
   // Map option names to form IDs
-  const formMap={custom:'inv_custom_form',forward:'inv_fwd_form',credit:'inv_credit_form',cons_labor:'inv_cons_labor_form'};
+  const formMap={custom:'inv_custom_form',forward:'inv_fwd_form',credit:'inv_credit_form',cons_labor:'inv_cons_labor_form',cons_fee_deferred:'inv_cons_fee_deferred_form'};
   Object.entries(formMap).forEach(([o,id])=>{
     const el=document.getElementById(id); if(el) el.style.display=INV.selectedOpt===o?'block':'none';
   });
@@ -8896,6 +8982,11 @@ window.invModalNext=()=>{
           </div>`).join('');
       }
     }
+  }
+  if(INV.selectedOpt==='cons_fee_deferred'){
+    const _cfdC=S.clients.find(x=>x.id===INV.clientId);
+    const _cfdEl=document.getElementById('inv_cons_fee_deferred_content');
+    if(_cfdEl&&_cfdC)_cfdEl.innerHTML=`<div style="background:var(--sur2);border-radius:var(--r2);padding:12px 14px;font-size:13px"><div style="font-weight:600;margin-bottom:4px">Deferred consignment fee</div><div style="color:var(--t2);margin-bottom:6px"><strong>${fmt(_cfdC.consignmentFee||0)}</strong></div><div style="font-size:11px;color:var(--t3)">Adding this to the invoice bills the fee directly — it will not be deducted from the consignment statement payout.</div></div>`;
   }
   if(INV.selectedOpt==='cons_labor'){
     const _clC=S.clients.find(x=>x.id===INV.clientId);
@@ -8961,6 +9052,10 @@ window.invModalAdd=()=>{
     const _r=_clC.consignmentRate||25;
     const _a=Math.round(_uH*_r*100)/100;
     INV.lines.splice(insertAt,0,{id:INV.nextLineId++,desc:'Consignment labor',sub:_uH+'h × $'+_r+'/hr',qty:_uH+'h',amount:_a,type:'debit',badge:null,source:'cons_labor',hrs:_uH,locked:false});
+  } else if(INV.selectedOpt==='cons_fee_deferred'){
+    const _cfdC=S.clients.find(x=>x.id===INV.clientId); if(!_cfdC) return;
+    if(INV.lines.some(l=>l.source==='cons_fee_deferred')) return;
+    INV.lines.splice(insertAt,0,{id:INV.nextLineId++,desc:'Consignment fee',sub:'Billed via invoice',qty:'',amount:_cfdC.consignmentFee||0,type:'debit',badge:null,source:'cons_fee_deferred',sourceId:null,locked:true});
   }
   cm('invAddModal'); invRenderLines();
 };
@@ -9058,7 +9153,7 @@ window.openStatement = (cid, existingStmtId, forceEdit) => {
   }
 
   // Deferred consignment fee: auto-add once, if not already on a prior statement
-  if(c.hasConsFee && c.consignmentFeeMode==='deferred' && (c.consignmentFee||0)>0){
+  if(c.hasConsFee && c.consignmentFeeMode==='deferred' && (c.consignmentFee||0)>0 && c.consignmentFeeInvStatus==='uninvoiced'){
     const alreadyApplied=(c.statements||[]).some(st=>(st.lines||[]).some(l=>l.source==='cons_fee_deferred'));
     if(!alreadyApplied){
       addLine({desc:'Consignment fee',sub:'',qty:'',amount:-(c.consignmentFee||0),type:'debit',badge:'deduct',source:'cons_fee_deferred',locked:false});
@@ -9682,7 +9777,7 @@ function _handleRealtimeChange(table, eventType, newRow, oldRow){
           // an empty object/array is truthy.
           const _fees=ex.fees,_adjs=ex.costAdjustments,_sales=ex.privateSales,_osales=ex.sales;
           const _checks=ex.dpChecks,_stmts=ex.statements;
-          const _lh=ex.laborHours,_mm=ex.mileageMiles;
+          const _lh=ex.laborHours,_mm=ex.mileageMiles,_lots=ex.lots;
           // Echoes of our own recent saves can arrive late and carry an OLDER status than memory
           // (e.g. Invoiced snapping back to Active) — keep the local status for a client we just wrote.
           const _keepStatus=DB.wroteClientRecently(rec.id)?ex.status:undefined;
@@ -9692,6 +9787,7 @@ function _handleRealtimeChange(table, eventType, newRow, oldRow){
           ex.privateSales=_sales||[]; ex.sales=_osales||[]; ex.dpChecks=_checks||[];
           ex.laborHours=_lh||{}; ex.mileageMiles=_mm||{};
           ex.statements=_stmts||[];
+          ex.lots=_lots||[];
           needsFullRender=(S.view==='clients'||S.view==='dashboard'||(S.view==='client'&&S.openClient==rec.id));
         } else {
           if(!rec.num){
@@ -9895,6 +9991,7 @@ async function _startRealtime(){
   }
   if(!DB.isReady()) return;
   DB.subscribeToChanges(_handleRealtimeChange);
+  DB.subscribeToLots(_handleLotEvent);
   DB.startPresence(S.settings?.invoiceContact||'User', _handlePresenceSync);
   // Leads: separate table and channel, so a problem here can't affect anything above
   DB.loadLeads().then(rows=>{ S.leads=rows; if(S.view==='leads'||S.view==='lead') renderPage(); }).catch(()=>{});
@@ -9968,6 +10065,7 @@ if(window.electronAPI?.onImportSnapshotData){
       if(snapshot.type==='client'){
         for(const c of(snapshot.clients||[])){
           await DB.upsertClient(c);
+          for(const l of(c.lots||[]))await DB.insertLot(c.id,l);
           for(const f of(c.fees||[]))await DB.upsertFee(c.id,f);
           for(const a of(c.costAdjustments||[]))await DB.upsertAdj(c.id,a);
           for(const s of(c.privateSales||[]))await DB.upsertSale(c.id,s);
@@ -10005,6 +10103,7 @@ function applyTabNav(){
   const DATA_SEL =
     'input.fi:not([disabled]):not([type="checkbox"]):not([type="radio"]):not([type="range"]),' +
     'select.fi:not([disabled]),' +
+    'textarea.lot-what,' +
     'input.ia:not([disabled])';
 
   // Visible, non-modal data-entry inputs (excludes .li which has its own handler)
@@ -10241,6 +10340,9 @@ document.addEventListener('mouseover', e=>{
 document.addEventListener('mouseout', ()=>{ clearTimeout(_skTtTimer); _hideSkTooltip(); });
 
 </script>
+<script src="assistant.js"></script>
+<script src="vendor/vosk.js"></script>
+<script src="voice.js"></script>
 <!-- Consignment statement: context menu -->
 <div class="inv-ctx" id="stmtCtxMenu">
   <div class="inv-ctx-item" onclick="stmtCtxAction('edit')"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px;flex-shrink:0"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg> Edit line</div>
@@ -10350,6 +10452,10 @@ document.addEventListener('mouseout', ()=>{ clearTimeout(_skTtTimer); _hideSkToo
       <div class="oi"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;color:var(--p2)"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></div>
       <div><div style="font-size:13px;font-weight:600">Consignment labor</div><div style="font-size:11px;color:var(--t3);margin-top:2px" id="inv_cons_labor_hint">Add unbilled consignment labor hours to this invoice</div></div>
     </div>
+    <div class="oc" id="inv_opt_cons_fee_deferred" onclick="invSelOpt('cons_fee_deferred')" style="display:none">
+      <div class="oi"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;color:var(--p2)"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg></div>
+      <div><div style="font-size:13px;font-weight:600">Deferred consignment fee</div><div style="font-size:11px;color:var(--t3);margin-top:2px" id="inv_cons_fee_deferred_hint">Bill this fee via invoice instead of deducting from statement</div></div>
+    </div>
   </div>
   <div id="inv_step2" style="display:none">
     <div id="inv_custom_form">
@@ -10367,6 +10473,9 @@ document.addEventListener('mouseout', ()=>{ clearTimeout(_skTtTimer); _hideSkToo
     </div>
     <div id="inv_cons_labor_form" style="display:none">
       <div id="inv_cons_labor_content"></div>
+    </div>
+    <div id="inv_cons_fee_deferred_form" style="display:none">
+      <div id="inv_cons_fee_deferred_content"></div>
     </div>
   </div>
   <div class="ma">

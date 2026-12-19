@@ -38,6 +38,57 @@ const DB = (() => {
   let _lotCols = false; // true once a loaded client row shows the lot_* columns exist
   function lotColsReady() { return _lotCols; }
 
+  // ── Lots (client_lots: one row per storage spot) ─────────────────────────
+  // 'missing' = the table hasn't been created yet, so the app keeps using the old single-location fields.
+  let _lotsState = 'missing';
+  function lotsState() { return _lotsState; }
+  function rowToLot(r) {
+    return {
+      id: Number(r.id),
+      clientId: Number(r.client_id),
+      location: r.location || '',
+      contents: r.contents || '',
+      storedDate: r.stored_date || '',
+      inSale: !!r.in_sale,
+    };
+  }
+  const _LOT_COLS = { location: 'location', contents: 'contents', storedDate: 'stored_date', inSale: 'in_sale' };
+  function _lotPatch(patch) {
+    const row = {};
+    Object.keys(patch).forEach(k => { if (_LOT_COLS[k]) row[_LOT_COLS[k]] = k === 'storedDate' ? (patch[k] || null) : patch[k]; });
+    return row;
+  }
+  // Writes run one after another so an edit can't overtake the insert of its own row
+  let _lotQueue = Promise.resolve();
+  function _lotWrite(run) {
+    _lotQueue = _lotQueue.then(async () => {
+      if (!_sb) return;
+      const { error } = await run();
+      if (error) {
+        console.error('client_lots:', error.message);
+        if (typeof alert === 'function') alert('A lot location change could NOT be saved.\n\nError: ' + error.message);
+      }
+    }).catch(e => console.error('client_lots:', e));
+    return _lotQueue;
+  }
+  function insertLot(clientId, lot) {
+    return _lotWrite(() => _sb.from('client_lots').upsert({ id: lot.id, client_id: clientId, ..._lotPatch({ location: '', contents: '', storedDate: '', inSale: false, ...lot }) }));
+  }
+  // Only the changed fields are sent, so two people editing different fields don't overwrite each other
+  function updateLot(id, patch) {
+    return _lotWrite(() => _sb.from('client_lots').update({ ..._lotPatch(patch), updated_at: new Date().toISOString() }).eq('id', id));
+  }
+  function deleteLot(id) { return _lotWrite(() => _sb.from('client_lots').delete().eq('id', id)); }
+  let _lotsChannel = null;
+  function subscribeToLots(onEvent) {
+    _autoInit(); if (!_sb || _lotsState !== 'ready') return;
+    if (_lotsChannel) { try { _sb.removeChannel(_lotsChannel); } catch(_){} _lotsChannel = null; }
+    _lotsChannel = _sb.channel('lots-changes')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'client_lots' },
+        p => onEvent(p.eventType, p.new && p.new.id != null ? rowToLot(p.new) : null, p.old))
+      .subscribe();
+  }
+
   function clientToRow(c) {
     return {
       id: c.id,
@@ -200,6 +251,7 @@ const DB = (() => {
       statements: [],
       invoices: [],
       sales: [],
+      lots: [],
     };
   }
 
@@ -729,6 +781,11 @@ const DB = (() => {
       _sb.from('accounts').select('*').eq('id', 1).single(),
     ]);
 
+    const { data: lotRows, error: lote } = await _sb.from('client_lots').select('*').order('created_at').order('id');
+    _lotsState = !lote ? 'ready' : (lote.code === 'PGRST205' || lote.code === '42P01') ? 'missing' : 'error';
+    if (lote && _lotsState === 'error') console.error('client_lots load failed:', lote.message);
+    const allLots = (lotRows || []).map(rowToLot);
+
     if (se || ce) throw new Error((se || ce).message);
     if (ose) console.error('outsourced_sales load failed:', ose.message);
     if (pe) console.error('payments load failed (check RLS policy):', pe.message);
@@ -763,6 +820,7 @@ const DB = (() => {
       c.laborHours = buildLaborHours((laborRows || []).filter(r => r.client_id === cid));
       c.mileageMiles = buildMileageMiles((mileageRows || []).filter(r => r.client_id === cid));
       c.statements = (stmtRows || []).filter(r => r.client_id === cid).map(rowToStmt);
+      c.lots = allLots.filter(l => l.clientId === Number(cid));
       return c;
     });
 
@@ -1059,6 +1117,7 @@ const DB = (() => {
     show('Importing clients…');
     for (const c of (S.clients || [])) {
       await upsertClient(c);
+      for (const l of (c.lots || [])) await insertLot(c.id, l);
       for (const f of (c.fees || [])) await upsertFee(c.id, f);
       for (const a of (c.costAdjustments || [])) await upsertAdj(c.id, a);
       for (const s of (c.privateSales || [])) await upsertSale(c.id, s);
@@ -1368,7 +1427,16 @@ const DB = (() => {
       .subscribe();
   }
 
+  // Read one record back (the assistant uses this to confirm a save really happened)
+  async function readRow(table, match) {
+    _autoInit(); if (!_sb) throw new Error('Not connected');
+    const { data, error } = await _sb.from(table).select('*').match(match).limit(1);
+    if (error) throw new Error(error.message);
+    return (data || [])[0] || null;
+  }
+
   return {
+    readRow,
     loadLaborDays,
     subscribeToLaborLog,
     upsertLaborEntryStrict,
@@ -1391,6 +1459,11 @@ const DB = (() => {
     init,
     isReady,
     lotColsReady,
+    lotsState,
+    insertLot,
+    updateLot,
+    deleteLot,
+    subscribeToLots,
     loadAll,
     isEmpty,
     importFromState,
